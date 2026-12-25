@@ -1,0 +1,1008 @@
+# Heating Active sends updates directly. Leave automatic reporting disabled on endpoint 15.
+# Standalone Zigbee heating thermostat | ESPHome Device Builder
+# Paste this file as a single configuration. The external component is pinned.
+# Keep the device name unchanged on upgrades. It is also the Zigbee model ID.
+# Values saved on the device override the initial defaults below.
+substitutions:
+  device_name: "chicken-water-heater"
+  device_label: "Chicken Water Heater"
+  log_level: "INFO"  # DEBUG includes samples, retries and sequence numbers.
+  led_pin: "GPIO8"
+  reset_pin: "GPIO9"
+  led_default_percent: "12"  # 0 disables status indications.
+
+  # Celsius. ON at target minus half-band, OFF at target plus half-band.
+  # Target 0..8, half-band 0.5..3. OFF must be <=10 C.
+  # A target below the half-band starts heating below freezing.
+  target_default_c: "3.0"
+  hysteresis_default_c: "1.0"
+
+  # Whole minutes. Set to 0 for ordinary ON/OFF, or 1..109 for timed ON.
+  outlet_1_default_min: "0"
+  outlet_2_default_min: "0"
+  outlet_3_default_min: "0"
+  outlet_4_default_min: "0"
+  warning_default_min: "2"   # 1..60, strictly less than timeout
+  timeout_default_min: "30"  # 2..1440
+
+  # Internal storage keys. Keep stable to preserve ESPHome flash preferences.
+  outlet_1_timer_min: "timer_ep2"
+  outlet_2_timer_min: "timer_ep5"
+  outlet_3_timer_min: "timer_ep6"
+  outlet_4_timer_min: "timer_ep7"
+
+  # Shared validation for restored values and Zigbee writes.
+  check_thermostat: |-
+    [](float t, float b) -> const char * {
+      if (!std::isfinite(t) || !std::isfinite(b)) return "nonfinite value";
+      if (t < 0 || t > 8) return "target outside 0 to 8 C";
+      if (b < 0.5f || b > 3) return "hysteresis outside 0.5 to 3 C";
+      if (t+b > 10) return "OFF threshold above 10 C";
+      return nullptr;
+    }
+  check_integer: |-
+    [](float v, int low, int high) {
+      return std::isfinite(v) && v >= low && v <= high && v == std::floor(v);
+    }
+  feedback_expiry_ms: "360000"
+  outlet_limit_min: "109"  # 16-bit Zigbee timer, in tenths of a second
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${device_label}
+  project:
+    name: zigbee_thermostat.controller
+    version: "0.1.8"
+  on_boot:
+    # Both APS table sizes must be requested before esp_zb_init().
+    - priority: 900
+      then:
+        - lambda: |-
+            constexpr uint16_t capacity = 32;
+            const esp_err_t src = esp_zb_aps_src_binding_table_size_set(capacity);
+            const esp_err_t dst = esp_zb_aps_dst_binding_table_size_set(capacity);
+            if (src == ESP_OK) {
+              ESP_LOGI("bindings", "APS source capacity request accepted (32)");
+            } else {
+              ESP_LOGW("bindings", "APS source capacity request failed (%d)", int(src));
+            }
+            if (dst == ESP_OK) {
+              ESP_LOGI("bindings", "APS destination capacity request accepted (32)");
+            } else {
+              ESP_LOGW("bindings", "APS destination capacity request failed (%d)", int(dst));
+            }
+    - priority: -100
+      then:
+        - lambda: |-
+            const auto validate = ${check_thermostat};
+            const auto whole = ${check_integer};
+            constexpr float default_target = ${target_default_c};
+            constexpr float default_band = ${hysteresis_default_c};
+            static_assert(default_target >= 0 && default_target <= 8 &&
+                          default_band >= 0.5f && default_band <= 3 &&
+                          default_target+default_band <= 10,
+                          "Invalid target or hysteresis defaults");
+            static_assert(${outlet_limit_min} == 109, "Unsupported Zigbee timer limit");
+            static_assert(${warning_default_min} < ${timeout_default_min}, "Warning must precede timeout");
+            if (const char *reason = validate(id(heat_setpoint), id(deadband_c))) {
+              ESP_LOGW("settings", "Restoring thermostat defaults (%s)", reason);
+              id(heat_setpoint) = default_target;
+              id(deadband_c) = default_band;
+            }
+            static_assert(${outlet_1_default_min} >= 0 && ${outlet_1_default_min} <= ${outlet_limit_min} && static_cast<int>(${outlet_1_default_min}) == ${outlet_1_default_min}, "Invalid outlet_1_default_min");
+            if (!whole(id(${outlet_1_timer_min}), 0, ${outlet_limit_min})) id(${outlet_1_timer_min}) = ${outlet_1_default_min};
+            static_assert(${outlet_2_default_min} >= 0 && ${outlet_2_default_min} <= ${outlet_limit_min} && static_cast<int>(${outlet_2_default_min}) == ${outlet_2_default_min}, "Invalid outlet_2_default_min");
+            if (!whole(id(${outlet_2_timer_min}), 0, ${outlet_limit_min})) id(${outlet_2_timer_min}) = ${outlet_2_default_min};
+            static_assert(${outlet_3_default_min} >= 0 && ${outlet_3_default_min} <= ${outlet_limit_min} && static_cast<int>(${outlet_3_default_min}) == ${outlet_3_default_min}, "Invalid outlet_3_default_min");
+            if (!whole(id(${outlet_3_timer_min}), 0, ${outlet_limit_min})) id(${outlet_3_timer_min}) = ${outlet_3_default_min};
+            static_assert(${outlet_4_default_min} >= 0 && ${outlet_4_default_min} <= ${outlet_limit_min} && static_cast<int>(${outlet_4_default_min}) == ${outlet_4_default_min}, "Invalid outlet_4_default_min");
+            if (!whole(id(${outlet_4_timer_min}), 0, ${outlet_limit_min})) id(${outlet_4_timer_min}) = ${outlet_4_default_min};
+            static_assert(${warning_default_min} >= 1 && ${warning_default_min} <= 60 && static_cast<int>(${warning_default_min}) == ${warning_default_min}, "Invalid warning_default_min");
+            if (!whole(id(warn_min), 1, 60)) id(warn_min) = ${warning_default_min};
+            static_assert(${timeout_default_min} >= 2 && ${timeout_default_min} <= 1440 && static_cast<int>(${timeout_default_min}) == ${timeout_default_min}, "Invalid timeout_default_min");
+            if (!whole(id(cutoff_min), 2, 1440)) id(cutoff_min) = ${timeout_default_min};
+            static_assert(${led_default_percent} >= 0 && ${led_default_percent} <= 100 && static_cast<int>(${led_default_percent}) == ${led_default_percent}, "Invalid led_default_percent");
+            if (!whole(id(led_percent), 0, 100)) id(led_percent) = ${led_default_percent};
+            if (id(warn_min) >= id(cutoff_min)) id(warn_min) = 1;
+            id(sync_settings) = true;
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  flash_size: 8MB
+  framework:
+    type: esp-idf
+    version: 5.5.2
+
+logger:
+  level: ${log_level}
+  hardware_uart: USB_SERIAL_JTAG
+  tx_buffer_size: 512
+
+preferences:
+  flash_write_interval: 10s
+
+external_components:
+  - source: github://luar123/zigbee_esphome@1dfc5839bf363ff1bb299146b833c4e7e5501cbc
+    components: [zigbee]
+
+globals:
+  - id: heat_setpoint
+    type: float
+    restore_value: true
+    initial_value: '${target_default_c}'
+  - id: deadband_c
+    type: float
+    restore_value: true
+    initial_value: '${hysteresis_default_c}'
+  - id: temp_c
+    type: 'float'
+    restore_value: false
+    initial_value: 'NAN'
+  - id: last_sample
+    type: 'uint32_t'
+    restore_value: false
+    initial_value: '0'
+  - id: temp_valid
+    type: 'bool'
+    restore_value: false
+    initial_value: 'false'
+  - id: demand
+    type: 'bool'
+    restore_value: false
+    initial_value: 'false'
+  - id: sync_settings
+    type: 'bool'
+    restore_value: false
+    initial_value: 'true'
+  - id: new_session
+    type: 'bool'
+    restore_value: false
+    initial_value: 'true'
+  - id: inhibit_heat
+    type: 'bool'
+    restore_value: false
+    initial_value: 'false'
+  - id: relay_state
+    type: 'uint8_t[4]'
+    restore_value: false
+    initial_value: '{0,0,0,0}'
+  - id: relay_time
+    type: 'uint32_t[4]'
+    restore_value: false
+    initial_value: '{0,0,0,0}'
+  - id: ${outlet_1_timer_min}
+    type: int
+    restore_value: true
+    initial_value: '${outlet_1_default_min}'
+  - id: ${outlet_2_timer_min}
+    type: int
+    restore_value: true
+    initial_value: '${outlet_2_default_min}'
+  - id: ${outlet_3_timer_min}
+    type: int
+    restore_value: true
+    initial_value: '${outlet_3_default_min}'
+  - id: ${outlet_4_timer_min}
+    type: int
+    restore_value: true
+    initial_value: '${outlet_4_default_min}'
+  - id: warn_min
+    type: int
+    restore_value: true
+    initial_value: '${warning_default_min}'
+  - id: cutoff_min
+    type: int
+    restore_value: true
+    initial_value: '${timeout_default_min}'
+
+  - id: led_percent
+    type: int
+    restore_value: true
+    initial_value: '${led_default_percent}'
+  - id: led_sensor_fault
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+# Internal status pixel. No light entity or extra Zigbee endpoint.
+# DevKitC-1 style addressable RGB LED. Check the carrier board's LED pin.
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_pixel
+    internal: true
+    pin: ${led_pin}
+    chipset: WS2812
+    channel_colors: GRB
+    num_leds: 1
+    restore_mode: ALWAYS_OFF
+    gamma_correct: 1.0
+    default_transition_length: 0s
+
+interval:
+  - interval: 500ms
+    then:
+      - lambda: |-
+          if (!id(zb).is_connected()) return;
+          // Restore one local attribute per pass. No synchronous ZCL reports.
+          static int restore_index = 0;
+          if (id(new_session)) restore_index = 0;
+          if (restore_index < 9) {
+            switch (restore_index++) {
+              case 0: id(outlet_1_timer_attr).set_attr(static_cast<float>(id(${outlet_1_timer_min}))); break;
+              case 1: id(outlet_2_timer_attr).set_attr(static_cast<float>(id(${outlet_2_timer_min}))); break;
+              case 2: id(outlet_3_timer_attr).set_attr(static_cast<float>(id(${outlet_3_timer_min}))); break;
+              case 3: id(outlet_4_timer_attr).set_attr(static_cast<float>(id(${outlet_4_timer_min}))); break;
+              case 4: id(warn_min_attr).set_attr(static_cast<float>(id(warn_min))); break;
+              case 5: id(cutoff_min_attr).set_attr(static_cast<float>(id(cutoff_min))); break;
+              case 6: id(target_attr).set_attr(id(heat_setpoint)); break;
+              case 7: id(band_attr).set_attr(id(deadband_c)); break;
+              case 8: id(led_percent_attr).set_attr(static_cast<float>(id(led_percent))); break;
+            }
+            if (restore_index == 9) ESP_LOGI("settings", "Local settings restored");
+          }
+          if (id(sync_settings)) {
+            ESP_LOGI("settings", "Active target=%.2f C, hysteresis=+/-%.2f C, ON<=%.2f C, OFF>=%.2f C",
+                     id(heat_setpoint), id(deadband_c), id(heat_setpoint)-id(deadband_c), id(heat_setpoint)+id(deadband_c));
+            id(sync_settings) = false;
+          }
+          const uint32_t now = millis();
+          const uint32_t age = now - id(last_sample);
+          const uint32_t timeout = id(cutoff_min) * 60000UL;
+          const int timers[4] = {id(${outlet_1_timer_min}), id(${outlet_2_timer_min}), id(${outlet_3_timer_min}), id(${outlet_4_timer_min})};
+          static bool warned = false;
+          if (id(temp_valid) && age >= timeout) {
+            id(temp_valid) = false;
+            id(led_sensor_fault) = true;
+            id(temp_c) = NAN;
+            id(measured_temp).set_attr(static_cast<int16_t>(-32768));
+            ESP_LOGE("watchdog", "%d minutes without a valid reading, requesting OFF", id(cutoff_min));
+          }
+          bool overdue = id(temp_valid) && age >= id(warn_min) * 60000UL;
+          if (overdue && !warned) ESP_LOGW("watchdog", "No valid reading for %d minutes", id(warn_min));
+          if (warned && !overdue && id(temp_valid)) ESP_LOGI("watchdog", "Temperature reports resumed");
+          warned = overdue;
+          if (id(inhibit_heat) || !id(temp_valid) || !std::isfinite(id(temp_c))) {
+            id(demand) = false;
+          } else if (id(temp_c) <= id(heat_setpoint) - id(deadband_c)) {
+            id(demand) = true;
+          } else if (id(temp_c) >= id(heat_setpoint) + id(deadband_c)) {
+            id(demand) = false;
+          }
+          static bool previous_demand = false;
+          if (previous_demand != id(demand)) {
+            ESP_LOGI("thermostat", "Heat request %s, temperature %.2f C", id(demand) ? "ON" : "OFF", id(temp_c));
+            previous_demand = id(demand);
+          }
+          // Each channel tracks submissions independently. A TSN is not an ACK.
+          struct Channel {
+            bool sent = false, last = false;
+            unsigned tries = 0;
+            int minutes = -1;
+            int cutoff = -1;
+            uint32_t tx = 0;
+          };
+          static Channel channels[4]{};
+          constexpr uint8_t source[4] = {1,2,3,4};
+          static unsigned next_channel = 0;
+          if (id(new_session)) {
+            next_channel = 0;
+            ESP_LOGI("zigbee", "Zigbee ready, servicing one outlet every 500 ms");
+            for (auto &ch : channels) ch = Channel{};
+            for (int j=0; j<4; ++j) id(relay_state)[j] = 0;
+            id(new_session) = false;
+          }
+          // Each endpoint still runs every two seconds. Never submit a burst.
+          const int i = next_channel;
+          next_channel = (next_channel + 1) % 4;
+          {
+            auto &ch = channels[i];
+            const bool timed = timers[i] > 0;
+            // A new timed command might extend but not shorten an existing timer.
+            // Reset this output before changing modes or reducing the stale limit.
+            if (ch.sent && (ch.minutes != timers[i] ||
+                (timed && ch.last && id(cutoff_min) < ch.cutoff))) {
+              ch = Channel{};
+              id(relay_state)[i] = 0;
+            }
+            const bool want = ch.sent && id(demand) && age < timeout - 100;
+            if (now - id(relay_time)[i] >= ${feedback_expiry_ms}UL) id(relay_state)[i] = 0;
+            const bool matched = id(relay_state)[i] == (want ? 2 : 1);
+            const bool mismatch = id(relay_state)[i] && !matched;
+            constexpr uint32_t confirmed_ms = 120000, first_retry_ms = 10000;
+            constexpr uint32_t second_retry_ms = 30000, later_retry_ms = 60000;
+            uint32_t gap = matched ? confirmed_ms :
+                (mismatch || ch.tries <= 1) ? first_retry_ms :
+                ch.tries == 2 ? second_retry_ms : later_retry_ms;
+            // Renew at least three times per selected duration, including 1 min.
+            if (timed && want && gap > timers[i]*20000UL) gap = timers[i]*20000UL;
+            const bool changed = !ch.sent || ch.last != want;
+            if (!changed && now - ch.tx < gap) return;
+            if (!esp_zb_lock_acquire(pdMS_TO_TICKS(100))) {
+              ESP_LOGW("outlet", "EP%u lock busy", source[i]);
+              return;
+            }
+            ESP_LOGD("outlet", "Submitting EP%u %s", source[i], want ? (timed ? "TIMED ON" : "ON") : "OFF");
+            uint8_t tsn;
+            if (want && timed) {
+              esp_zb_zcl_on_off_on_with_timed_off_cmd_t cmd{};
+              cmd.zcl_basic_cmd.src_endpoint = source[i];
+              cmd.address_mode = ESP_ZB_APS_ADDR_MODE_DST_ADDR_ENDP_NOT_PRESENT;
+              uint32_t remaining = (timeout - age) / 100;
+              const uint32_t limit = timers[i] * 600UL;
+              cmd.on_time = static_cast<uint16_t>(remaining > limit ? limit : remaining);
+              tsn = esp_zb_zcl_on_off_on_with_timed_off_cmd_req(&cmd);
+            } else {
+              esp_zb_zcl_on_off_cmd_t cmd{};
+              cmd.zcl_basic_cmd.src_endpoint = source[i];
+              cmd.address_mode = ESP_ZB_APS_ADDR_MODE_DST_ADDR_ENDP_NOT_PRESENT;
+              cmd.on_off_cmd_id = want ? ESP_ZB_ZCL_CMD_ON_OFF_ON_ID : ESP_ZB_ZCL_CMD_ON_OFF_OFF_ID;
+              tsn = esp_zb_zcl_on_off_cmd_req(&cmd);
+            }
+            esp_zb_lock_release();
+            if (changed) {
+              ch.tries = 0;
+              id(relay_state)[i] = 0;
+            }
+            if (ch.tries < 3) ++ch.tries;
+            ch.sent = true;
+            ch.last = want;
+            ch.tx = now;
+            ch.minutes = timers[i];
+            ch.cutoff = id(cutoff_min);
+            if (want && timed && mismatch && ch.tries == 3)
+              ESP_LOGW("outlet", "EP%u reports OFF despite timed ON. Check binding and timer support. 0 min selects ordinary ON/OFF.", source[i]);
+            if (changed) ESP_LOGI("outlet", "Outlet %u requested %s", source[i],
+                                  want ? (timed ? "timed ON" : "ON") : "OFF");
+            ESP_LOGD("outlet", "EP%u submitted %s TSN=%u", source[i],
+                     want ? (timed ? "TIMED ON" : "ON") : "OFF", tsn);
+          }
+
+  # EP15 telemetry is independent of outlet control. No automatic ZCL reporting.
+  - interval: 1s
+    then:
+      - lambda: |-
+          static bool prepared = false, submitted = false, last = false;
+          static uint32_t tx_at = 0;
+          static uint8_t seq = 0;
+          if (!id(zb).is_connected()) {
+            prepared = submitted = false;
+            return;
+          }
+          const bool heat = id(demand);
+          const uint32_t now = millis();
+          if (submitted && last == heat && now - tx_at < 120000UL) return;
+          if (!esp_zb_lock_acquire(pdMS_TO_TICKS(20))) return;
+          constexpr uint16_t cluster = ESP_ZB_ZCL_CLUSTER_ID_BINARY_INPUT;
+          constexpr uint8_t role = ESP_ZB_ZCL_CLUSTER_SERVER_ROLE;
+          if (!prepared) {
+            auto *a = esp_zb_zcl_get_attribute(15, cluster, role, 0x0055);
+            if (!a || a->type != ESP_ZB_ZCL_ATTR_TYPE_BOOL) {
+              esp_zb_lock_release();
+              ESP_LOGW("ep15", "Binary Input presentValue unavailable");
+              return;
+            }
+            // Keep reads available but deny remote writes and scheduled reporting.
+            a->access &= ~(ESP_ZB_ZCL_ATTR_ACCESS_REPORTING | ESP_ZB_ZCL_ATTR_ACCESS_WRITE_ONLY);
+            prepared = true;
+          }
+          uint8_t v = heat ? 1 : 0;
+          auto result = esp_zb_zcl_set_attribute_val(15, cluster, role, 0x0055, &v, false);
+          // Global ZCL server-to-client Report Attributes, no default response.
+          // 0x0055 little endian, Boolean type 0x10, one byte value.
+          static uint8_t frame[] = {0x18, 0, 0x0A, 0x55, 0x00, 0x10, 0};
+          frame[1] = ++seq;
+          frame[6] = v;
+          esp_zb_apsde_data_req_t req{};
+          req.dst_addr_mode = ESP_ZB_APS_ADDR_MODE_16_ENDP_PRESENT;
+          req.dst_addr.addr_short = 0x0000;  // Coordinator on this network
+          req.dst_endpoint = 1;
+          req.src_endpoint = 15;
+          req.profile_id = ESP_ZB_AF_HA_PROFILE_ID;
+          req.cluster_id = cluster;
+          req.asdu = frame;
+          req.asdu_length = sizeof(frame);
+          req.tx_options = ESP_ZB_APSDE_TX_OPT_ACK_TX;
+          auto rc = esp_zb_aps_data_request(&req);
+          esp_zb_lock_release();
+          if (result != ESP_ZB_ZCL_STATUS_SUCCESS)
+            ESP_LOGW("ep15", "Local readback update failed (%d)", int(result));
+          if (rc == ESP_OK) {
+            ESP_LOGI("ep15", "Heating Active %s submitted via APS", heat ? "ON" : "OFF");
+          } else {
+            ESP_LOGW("ep15", "APS submission failed (%d)", int(rc));
+          }
+          last = heat;
+          submitted = true;
+          tx_at = now;
+
+  # Read-only observer. Priority: reset, identify, fault, startup, stale, mismatch, sample, demand.
+  - interval: 200ms
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+          const uint32_t age = now - id(last_sample);
+          const bool ready = id(zb).is_connected();
+          // The Zigbee task only hands off a start/stop event. The ESPHome loop
+          // owns logging, LED rendering and all thermostat state.
+          static std::atomic<uint32_t> identify_event{0};
+          static bool registered = false, identifying = false;
+          static uint32_t identify_start = 0;
+          if (ready && !registered && esp_zb_lock_acquire(pdMS_TO_TICKS(20))) {
+            for (uint8_t ep = 1; ep <= 15; ++ep) {
+              esp_zb_identify_notify_handler_register(ep, [](uint8_t active) {
+                identify_event.store(active ? 1U : 2U);
+              });
+            }
+            esp_zb_lock_release();
+            registered = true;
+            ESP_LOGI("identify", "Identify handler ready");
+          }
+          const uint32_t event = identify_event.exchange(0U);
+          if (event == 1U) {
+            identifying = true;
+            identify_start = now;
+          }
+          // Bound the visual override even if a stop notification is lost.
+          if (identifying && (event == 2U || now - identify_start >= 30000UL)) {
+            identifying = false;
+            ESP_LOGI("identify", "Identify finished");
+          }
+          const int percent = identifying && !id(inhibit_heat) ? 100 : id(led_percent);
+          if (event == 1U) ESP_LOGI("identify", "Identify started, LED brightness %d%%", percent);
+          static bool waiting = false;
+          static uint32_t wait_start = 0;
+          if (!ready || id(temp_valid)) waiting = false;
+          else if (!waiting) { waiting = true; wait_start = now; }
+          const bool failed = id(led_sensor_fault) ||
+              (waiting && now - wait_start >= id(cutoff_min) * 60000UL) ||
+              (id(temp_valid) && age >= id(cutoff_min) * 60000UL);
+          bool mismatch = false;
+          for (int i=0; i<4; ++i) {
+            if (id(relay_state)[i] && now - id(relay_time)[i] < ${feedback_expiry_ms}UL &&
+                id(relay_state)[i] != (id(demand) ? 2 : 1)) mismatch = true;
+          }
+          enum { DARK, BLUE, GREEN, ORANGE, CYAN, YELLOW, RED, PURPLE, WHITE };
+          const int normal = id(demand) ? ORANGE : GREEN;
+          int color = normal;
+          if (id(inhibit_heat)) color = (now / 200) % 2 ? WHITE : DARK;
+          else if (identifying) color = ((now - identify_start) / 200U) % 2 ? BLUE : WHITE;
+          else if (failed) color = (now / 400) % 2 ? RED : DARK;
+          else if (!ready) color = (now / 800) % 2 ? BLUE : DARK;
+          else if (!id(temp_valid)) color = BLUE;
+          else if (age >= id(warn_min) * 60000UL) color = (now / 800) % 2 ? YELLOW : normal;
+          else if (mismatch) color = (now / 400) % 2 ? PURPLE : normal;
+          else if (age < 300UL) color = CYAN;
+          if (percent == 0) color = DARK;
+          static int previous = -1, previous_percent = -1;
+          if (color == previous && percent == previous_percent) return;
+          previous_percent = percent;
+          previous = color;
+          constexpr uint8_t rgb[][3] = {
+            {0,0,0},{0,0,255},{0,255,0},{255,45,0},{0,255,255},
+            {255,200,0},{255,0,0},{170,0,255},{255,255,255}
+          };
+          auto call = id(status_pixel).make_call();
+          call.set_state(color != DARK);
+          if (color != DARK) {
+            call.set_brightness(percent / 100.0f);
+            call.set_rgb(rgb[color][0]/255.0f, rgb[color][1]/255.0f, rgb[color][2]/255.0f);
+          }
+          call.set_transition_length(0u);
+          call.set_save(false);
+          call.set_publish(false);
+          call.perform();
+
+binary_sensor:
+  - platform: gpio
+    id: reset_btn
+    pin:
+      number: ${reset_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+    on_multi_click:
+      - timing:
+          - ON for at least 5s
+        then:
+          - lambda: |-
+              id(inhibit_heat) = true;
+          - delay: 6s
+          - zigbee.reset: zb
+
+zigbee:
+  id: zb
+  router: true
+  power_supply: 1
+  on_join:
+    then:
+      - lambda: |-
+          id(sync_settings) = true;
+          id(temp_valid) = false;
+          id(demand) = false;
+          // The server starts unknown. Avoid forcing a placeholder report on join.
+          // Clear a previous session's reading locally without forcing a report.
+          if (esp_zb_lock_acquire(pdMS_TO_TICKS(20))) {
+            int16_t unknown = -32768;
+            auto rc = esp_zb_zcl_set_attribute_val(9, ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
+                ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, 0, &unknown, false);
+            esp_zb_lock_release();
+            if (rc != ESP_ZB_ZCL_STATUS_SUCCESS) ESP_LOGW("temperature", "EP9 initialization failed (%d)", int(rc));
+          } else {
+            ESP_LOGW("temperature", "EP9 initialization skipped (busy)");
+          }
+          id(new_session) = true;
+  endpoints:
+    - num: 1
+      device_type: ON_OFF_SWITCH
+      clusters:
+        - id: ON_OFF
+          role: Client
+          attributes:
+            - attribute_id: 0
+              type: BOOL
+              id: relay_rx_1
+              on_report:
+                then:
+                  - lambda: |-
+                      if (id(relay_state)[0] != (x.value ? 2 : 1))
+                        ESP_LOGI("outlet", "Outlet 1 reported %s", x.value ? "ON" : "OFF");
+                      id(relay_state)[0] = x.value ? 2 : 1;
+                      id(relay_time)[0] = millis();
+                      ESP_LOGD("outlet", "EP1 feedback %s", x.value ? "ON" : "OFF");
+    - num: 2
+      device_type: ON_OFF_SWITCH
+      clusters:
+        - id: ON_OFF
+          role: Client
+          attributes:
+            - attribute_id: 0
+              type: BOOL
+              id: relay_rx_2
+              on_report:
+                then:
+                  - lambda: |-
+                      if (id(relay_state)[1] != (x.value ? 2 : 1))
+                        ESP_LOGI("outlet", "Outlet 2 reported %s", x.value ? "ON" : "OFF");
+                      id(relay_state)[1] = x.value ? 2 : 1;
+                      id(relay_time)[1] = millis();
+                      ESP_LOGD("outlet", "EP2 feedback %s", x.value ? "ON" : "OFF");
+    - num: 3
+      device_type: ON_OFF_SWITCH
+      clusters:
+        - id: ON_OFF
+          role: Client
+          attributes:
+            - attribute_id: 0
+              type: BOOL
+              id: relay_rx_3
+              on_report:
+                then:
+                  - lambda: |-
+                      if (id(relay_state)[2] != (x.value ? 2 : 1))
+                        ESP_LOGI("outlet", "Outlet 3 reported %s", x.value ? "ON" : "OFF");
+                      id(relay_state)[2] = x.value ? 2 : 1;
+                      id(relay_time)[2] = millis();
+                      ESP_LOGD("outlet", "EP3 feedback %s", x.value ? "ON" : "OFF");
+    - num: 4
+      device_type: ON_OFF_SWITCH
+      clusters:
+        - id: ON_OFF
+          role: Client
+          attributes:
+            - attribute_id: 0
+              type: BOOL
+              id: relay_rx_4
+              on_report:
+                then:
+                  - lambda: |-
+                      if (id(relay_state)[3] != (x.value ? 2 : 1))
+                        ESP_LOGI("outlet", "Outlet 4 reported %s", x.value ? "ON" : "OFF");
+                      id(relay_state)[3] = x.value ? 2 : 1;
+                      id(relay_time)[3] = millis();
+                      ESP_LOGD("outlet", "EP4 feedback %s", x.value ? "ON" : "OFF");
+    - num: 5
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 8
+              value: "Outlet 1"
+            - attribute_id: 0x0075
+              type: U16
+              value: 72
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: ${outlet_limit_min}
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: outlet_1_timer_attr
+              value: ${outlet_1_default_min}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 0, ${outlet_limit_min})) {
+                        id(${outlet_1_timer_min}) = static_cast<int>(x);
+                        ESP_LOGI("settings", "Outlet 1 auto-off = %d min", id(${outlet_1_timer_min}));
+                      } else {
+                        ESP_LOGW("settings", "Rejected Outlet 1 auto-off %.2f min, keeping %d (whole minutes 0..109)", x, id(${outlet_1_timer_min}));
+                      }
+                      id(outlet_1_timer_attr).set_attr(static_cast<float>(id(${outlet_1_timer_min})));
+
+    - num: 6
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 8
+              value: "Outlet 2"
+            - attribute_id: 0x0075
+              type: U16
+              value: 72
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: ${outlet_limit_min}
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: outlet_2_timer_attr
+              value: ${outlet_2_default_min}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 0, ${outlet_limit_min})) {
+                        id(${outlet_2_timer_min}) = static_cast<int>(x);
+                        ESP_LOGI("settings", "Outlet 2 auto-off = %d min", id(${outlet_2_timer_min}));
+                      } else {
+                        ESP_LOGW("settings", "Rejected Outlet 2 auto-off %.2f min, keeping %d (whole minutes 0..109)", x, id(${outlet_2_timer_min}));
+                      }
+                      id(outlet_2_timer_attr).set_attr(static_cast<float>(id(${outlet_2_timer_min})));
+
+    - num: 7
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 8
+              value: "Outlet 3"
+            - attribute_id: 0x0075
+              type: U16
+              value: 72
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: ${outlet_limit_min}
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: outlet_3_timer_attr
+              value: ${outlet_3_default_min}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 0, ${outlet_limit_min})) {
+                        id(${outlet_3_timer_min}) = static_cast<int>(x);
+                        ESP_LOGI("settings", "Outlet 3 auto-off = %d min", id(${outlet_3_timer_min}));
+                      } else {
+                        ESP_LOGW("settings", "Rejected Outlet 3 auto-off %.2f min, keeping %d (whole minutes 0..109)", x, id(${outlet_3_timer_min}));
+                      }
+                      id(outlet_3_timer_attr).set_attr(static_cast<float>(id(${outlet_3_timer_min})));
+
+    - num: 8
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 8
+              value: "Outlet 4"
+            - attribute_id: 0x0075
+              type: U16
+              value: 72
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: ${outlet_limit_min}
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: outlet_4_timer_attr
+              value: ${outlet_4_default_min}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 0, ${outlet_limit_min})) {
+                        id(${outlet_4_timer_min}) = static_cast<int>(x);
+                        ESP_LOGI("settings", "Outlet 4 auto-off = %d min", id(${outlet_4_timer_min}));
+                      } else {
+                        ESP_LOGW("settings", "Rejected Outlet 4 auto-off %.2f min, keeping %d (whole minutes 0..109)", x, id(${outlet_4_timer_min}));
+                      }
+                      id(outlet_4_timer_attr).set_attr(static_cast<float>(id(${outlet_4_timer_min})));
+
+    - num: 9
+      device_type: TEMPERATURE_SENSOR
+      clusters:
+        # Mirror the accepted reading through the EP9 temperature server.
+        - id: TEMP_MEASUREMENT
+          role: Server
+          attributes:
+            - attribute_id: 0
+              type: S16
+              id: measured_temp
+              value: -32768
+              report: force
+        - id: TEMP_MEASUREMENT
+          role: Client
+          attributes:
+            - attribute_id: 0
+              type: S16
+              id: temperature_rx
+              value: -32768
+              on_report:
+                then:
+                  - lambda: |-
+                      const int raw = x.value;
+                      if (raw < -4000 || raw > 6000) {
+                        id(temp_valid) = false;
+                        id(led_sensor_fault) = true;
+                        id(temp_c) = NAN;
+                        id(measured_temp).set_attr(static_cast<int16_t>(-32768));
+                        id(demand) = false;
+                        ESP_LOGE("temperature", "Invalid temperature raw=%d", raw);
+                        return;
+                      }
+                      id(measured_temp).set_attr(static_cast<int16_t>(raw));
+                      if (!id(temp_valid)) ESP_LOGI("temperature", "Valid reading %.2f C", raw / 100.0f);
+                      id(temp_c) = raw / 100.0f;
+                      id(last_sample) = millis();
+                      id(temp_valid) = true;
+                      id(led_sensor_fault) = false;
+                      ESP_LOGD("temperature", "Temperature %.2f C", id(temp_c));
+    - num: 10
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            # Standard Analog Output metadata. BACnet unit 62 = degrees Celsius.
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 18
+              value: "Target Temperature"
+            - attribute_id: 0x0075
+              type: U16
+              value: 62
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: 8
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 0.5
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: target_attr
+              value: ${target_default_c}
+              on_value:
+                then:
+                  - lambda: |-
+                      const float t = x, b = id(deadband_c);
+                      const auto validate = ${check_thermostat};
+                      if (const char *reason = validate(t, b)) {
+                        ESP_LOGW("settings", "Rejected target %.3f C (%s), keeping %.2f C", x, reason, id(heat_setpoint));
+                      } else {
+                        id(heat_setpoint) = x;
+                        id(sync_settings) = true;
+                        ESP_LOGI("settings", "Accepted target %.2f C", x);
+                      }
+                      id(target_attr).set_attr(id(heat_setpoint));
+    - num: 11
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            # Standard Analog Output metadata. BACnet unit 62 = degrees Celsius.
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 22
+              value: "Temperature Hysteresis"
+            - attribute_id: 0x0075
+              type: U16
+              value: 62
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0.5
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: 3
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 0.5
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: band_attr
+              value: ${hysteresis_default_c}
+              on_value:
+                then:
+                  - lambda: |-
+                      const float t = id(heat_setpoint), b = x;
+                      const auto validate = ${check_thermostat};
+                      if (const char *reason = validate(t, b)) {
+                        ESP_LOGW("settings", "Rejected hysteresis %.3f C (%s), keeping %.2f C", x, reason, id(deadband_c));
+                      } else {
+                        id(deadband_c) = x;
+                        id(sync_settings) = true;
+                        ESP_LOGI("settings", "Accepted hysteresis %.2f C", x);
+                      }
+                      id(band_attr).set_attr(id(deadband_c));
+
+    - num: 12
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 14
+              value: "Sensor Warning"
+            - attribute_id: 0x0075
+              type: U16
+              value: 72
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: 60.0
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: warn_min_attr
+              value: ${warning_default_min}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 1, 60) && x < id(cutoff_min)) {
+                        id(warn_min) = static_cast<int>(x);
+                        ESP_LOGI("settings", "Sensor Warning = %d min", id(warn_min));
+                      } else {
+                        ESP_LOGW("settings", "Rejected Sensor Warning %.2f min, keeping %d (whole minutes 1..60, warning < timeout)", x, id(warn_min));
+                      }
+                      id(warn_min_attr).set_attr(static_cast<float>(id(warn_min)));
+
+    - num: 13
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 14
+              value: "Sensor Timeout"
+            - attribute_id: 0x0075
+              type: U16
+              value: 72
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 2.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: 1440.0
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: cutoff_min_attr
+              value: ${timeout_default_min}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 2, 1440) && x > id(warn_min)) {
+                        id(cutoff_min) = static_cast<int>(x);
+                        ESP_LOGI("settings", "Sensor Timeout = %d min", id(cutoff_min));
+                      } else {
+                        ESP_LOGW("settings", "Rejected Sensor Timeout %.2f min, keeping %d (whole minutes 2..1440, warning < timeout)", x, id(cutoff_min));
+                      }
+                      id(cutoff_min_attr).set_attr(static_cast<float>(id(cutoff_min)));
+
+    - num: 14
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: ANALOG_OUTPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 14
+              value: "LED Brightness"
+            - attribute_id: 0x0075
+              type: U16
+              value: 98
+            - attribute_id: 0x0045
+              type: SINGLE
+              value: 0.0
+            - attribute_id: 0x0041
+              type: SINGLE
+              value: 100.0
+            - attribute_id: 0x006A
+              type: SINGLE
+              value: 1.0
+            - attribute_id: 0x0055
+              type: SINGLE
+              id: led_percent_attr
+              value: ${led_default_percent}
+              on_value:
+                then:
+                  - lambda: |-
+                      const auto whole = ${check_integer};
+                      if (whole(x, 0, 100)) {
+                        id(led_percent) = static_cast<int>(x);
+                        ESP_LOGI("status_led", "LED brightness = %d%%", id(led_percent));
+                      } else {
+                        ESP_LOGW("status_led", "Rejected LED brightness %.2f, keeping %d%%", x, id(led_percent));
+                      }
+                      id(led_percent_attr).set_attr(static_cast<float>(id(led_percent)));
+
+    - num: 15
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: BINARY_INPUT
+          role: Server
+          attributes:
+            - attribute_id: 0x0055
+              type: BOOL
+              value: false
+              report: false
+            - attribute_id: 0x0051
+              type: BOOL
+              value: false
+            - attribute_id: 0x006F
+              type: 8BITMAP
+              value: 0
+            - attribute_id: 0x001C
+              type: CHAR_STRING
+              max_length: 14
+              value: "Heating Active"

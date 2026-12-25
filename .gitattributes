@@ -1,0 +1,9 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+
+# Exclude everything inside the enclosure folder
+enclosure/** linguist-vendored
+
+# Force GitHub to count ESPHome YAML files in the language bar
+*.yaml linguist-detectable=true
+*.yml linguist-detectable=true
