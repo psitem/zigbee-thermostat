@@ -14,7 +14,7 @@ TL;DR: An ESPHome-based Zigbee thermostat that automatically controls up to four
 
 I live in a place that experiences mild winters. Used to be that I worked from home and could just bring my chickens warm liquid water in the mornings and replenish it later in the day if needed, but that's no longer the case. Last winter I got them some cheap heated water dishes (Amazon [B0FKMJJ2VB](https://link.amazon/B05LcxhxC)) which lack any thermostatic control. They get the job done but often it's unnecessary to heat the water all day.
 
-An automation in Home Assistant using a temperature sensor and smart outlet is the obvious solution but building automations that are robust against real-world conditions involves a ton of trial-and-error. Have you ever had a power outage and when Home Assistant comes back, Zigbee2MQTT doesn't work without a subsequent restart? I have. 
+An automation in Home Assistant using a temperature sensor and smart outlet is the obvious solution but building automations that are robust against real-world conditions involves a ton of trial-and-error. Have you ever had a power outage and when Home Assistant comes back, the Zigbee2MQTT add-on didn't work without a subsequent restart? I have. 
 
 With my Christmas staycation this year I decided to whip something up that works autonomously using _parts I already had on hand._ 
 
@@ -58,17 +58,13 @@ Any Zigbee sensor and outlet(s) should work. I purchased my LYWSD03MMCs years ag
 
 ### Optional 3D-printed case
 
-This case fits the 30-pin DORHEA board listed above, without GPIO headers. If you use a different board, check the PCB dimensions (roughly 52.4 × 28.2 mm) and the USB port and LED positions before printing.
+[This case](https://github.com/psitem/dorhea-esp32-c6-enclosure) fits the 30-pin DORHEA board listed above, without GPIO headers. If you use a different board, check the PCB dimensions (roughly 52.4 × 28.2 mm) and the USB port and LED positions before printing.
 
 <p align="center">
-  <a href="enclosure/ESP32-C6-Thermostat-V3-Preview.png"><img src="enclosure/ESP32-C6-Thermostat-V3-Preview.png" width="620" alt="V3 case with the lid fitted on the left and the open base showing the board clips, mounting tab and cable-tie shelf on the right"></a>
+  <a href="https://github.com/psitem/dorhea-esp32-c6-enclosure/blob/main/ESP32-C6-Thermostat-V3-Preview.png"><img src="https://github.com/psitem/dorhea-esp32-c6-enclosure/blob/main/ESP32-C6-Thermostat-V3-Preview.png?raw=true" width="620" alt="V3 case with the lid fitted on the left and the open base showing the board clips, mounting tab and cable-tie shelf on the right"></a>
 </p>
 
-The [3MF file](enclosure/ESP32-C6-Thermostat-V3-Print.3mf) includes the standard base with a cable-tie shelf and a snap-on lid that leaves both USB ports accessible. Select your printer and filament in the slicer. For PLA, start with 0.20 mm layers, three walls and no supports.
-
-Follow the [illustrated assembly guide](enclosure/ESP32-C6-Thermostat-V3-Guide.pdf) to fit the board and secure the cable. Mount the case with one screw, USB ports down, in a dry, sheltered spot. Remove the lid to reach the BOOT button.
-
-The [enclosure folder](enclosure/) also includes individual STLs, a compact base without the shelf, lids that expose just one USB port and the [OpenSCAD source](enclosure/Source/ESP32-C6-Thermostat-V3.scad).
+The [repo](https://github.com/psitem/dorhea-esp32-c6-enclosure) includes two base options — with and without a cable-tie shelf — and three lid options allowing for blocking off either USB-c port or leaving them both open. 
 
 ## Setup
 
